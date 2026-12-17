@@ -67,6 +67,10 @@ Things to know:
 - The DNS redirect is device-wide: while it is in place every app on the device resolves names through the laptop. If the laptop relay stops or the laptop IP changes, the whole device loses DNS. Always run `--cleanup` after using DNS mode.
 - The DNS relay process on the laptop (`start_dns.cmd`) is not stopped. It has no effect on the device once the redirect is removed; close it or leave it.
 
+## First request after launch
+
+The daemon learns a host and port **from** the app's first connection to it (a URL in logcat or a socket scan). That first attempt happens before the tunnel for that port exists, so it fails. The app then retries, or you reopen the app, and the next attempt goes through. If a screen shows a network error the first time, trigger it again; the live view shows `session ... established` once traffic flows.
+
 ## Daemon details
 
 `helpers\auto_tunnels.py` runs hidden in the background once `capture.py` starts it.

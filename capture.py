@@ -151,24 +151,37 @@ def pick_package(pkgs, running, forced=False):
 WATCH_RULES = [
     # (regex on the daemon log message, kind, format)
     (r"package (?:switched: \S+ -> |auto-detected[^:]*: )(\S+)", "app", "{0}"),
-    (r"discovered target (\S+) \(", "host", "{0}"),
-    (r"discovered port (\d+) via", "host", "port {0} (name comes from SNI/Host)"),
+    (r"discovered target (\S+) \(", "found", "{0}"),
+    (r"discovered port (\d+) via", "found", "port {0} (name comes from SNI/Host)"),
     (r"hosts mapping updated: (.+)", "hosts", "{0} -> 127.0.0.1 on the device"),
     (r"added adb reverse tcp:(\d+)", "tunnel", "device :{0} -> laptop :{0}"),
     (r"added iptables redirect uid \d+ :(\d+) -> :(\d+)", "tunnel", "redirect :{0} -> Burp :{1}"),
     (r"started bridge listener 127\.0\.0\.1:(\d+)", "tunnel", "bridge :{0} -> Burp :8083"),
-    (r"bridge :\d+ (\S+) via burp \S+ (.*)", "traffic", "{0} -> Burp {1}"),
+    (r"bridge :\d+ (\S+:\d+) no response from backend", "error",
+     "{0}: reached Burp but the backend did not answer (VPN down? wrong host?)"),
+    (r"bridge :\d+ (\S+:\d+) connect via burp failed", "error", "{0}: could not reach Burp"),
+    (r"bridge :\d+ (\S+:\d+) via burp \S+ .*\b200\b", "session", "session to {0} established, traffic -> Burp"),
+    (r"bridge :\d+ (\S+:\d+) via burp \S+ (HTTP/\S.*)", "error", "{0}: Burp refused ({1})"),
+    (r"bridge :\d+ connection without SNI/Host.*dropped", "warn", "a connection had no hostname and was dropped"),
     (r"(notice: burp is not listening.*)", "warn", "{0}"),
     (r"((?:bridge|hosts|dnat|listener|iptables|adb reverse|burp ca).*fail.*)", "warn", "{0}"),
     (r"(no foreground third-party app detected.*)", "warn", "{0}"),
 ]
-WATCH_STYLE = {"app": ("1;35", "app    "), "host": ("1;36", "found  "), "hosts": ("36", "hosts  "),
-               "tunnel": ("1;34", "tunnel "), "traffic": ("1;32", "traffic"), "warn": ("1;33", "warning")}
+WATCH_STYLE = {
+    "app":     ("1;35", "app    "),
+    "found":   ("1;36", "found  "),
+    "hosts":   ("36",   "hosts  "),
+    "tunnel":  ("1;34", "tunnel "),
+    "session": ("1;32", "session"),
+    "error":   ("1;31", "error  "),
+    "warn":    ("1;33", "warning"),
+}
 
 
 def watch(log_path):
     """Follow the daemon log and show what it does, until Ctrl+C."""
     compiled = [(re.compile(r), k, f) for r, k, f in WATCH_RULES]
+    recent = {}
     say("")
     say("   " + ui.bold("live view") + ui.dim("  (Ctrl+C leaves the view; capture keeps running)"))
     say("")
@@ -187,9 +200,19 @@ def watch(log_path):
                 for rx, kind, fmt in compiled:
                     m = rx.search(msg)
                     if m:
+                        text = fmt.format(*m.groups())
+                        now = time.time()
+                        # collapse the same line repeated within 20s (sessions
+                        # reconnect many times) - show it again only with a count.
+                        key = (kind, text)
+                        prev = recent.get(key)
+                        if prev and now - prev[0] < 20:
+                            recent[key] = (now, prev[1] + 1)
+                            break
+                        recent[key] = (now, 1)
                         code, label = WATCH_STYLE[kind]
                         say("   %s %s  %s" % (ui.dim(time.strftime("%H:%M:%S")),
-                                              paint(label, code), fmt.format(*m.groups())))
+                                              paint(label, code), text))
                         break
             with ui.spin("watching the app"):
                 time.sleep(1.0)

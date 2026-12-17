@@ -1005,8 +1005,10 @@ class AutoTunnels:
                     cli.sendall(rest)
                 except Exception:
                     pass
-            t1 = threading.Thread(target=self._pump, args=(cli, up, port, host), daemon=True)
-            t2 = threading.Thread(target=self._pump, args=(up, cli, port, host), daemon=True)
+            t1 = threading.Thread(target=self._pump, args=(cli, up, port, host),
+                                  kwargs={"from_burp": False}, daemon=True)
+            t2 = threading.Thread(target=self._pump, args=(up, cli, port, host),
+                                  kwargs={"from_burp": True}, daemon=True)
             t1.start()
             t2.start()
         except Exception as exc:
@@ -1016,17 +1018,24 @@ class AutoTunnels:
             except Exception:
                 pass
 
-    @staticmethod
-    def _pump(src, dst, port, host):
+    def _pump(self, src, dst, port, host, from_burp=False):
+        # from_burp marks the Burp -> app direction. If Burp accepts the tunnel
+        # but the backend sends nothing back and the socket closes at once, the
+        # backend was unreachable (VPN down, wrong host) - surface that.
+        total = 0
+        t0 = time.time()
         try:
             while True:
                 data = src.recv(65536)
                 if not data:
                     break
+                total += len(data)
                 dst.sendall(data)
         except Exception:
             pass
         finally:
+            if from_burp and total == 0 and time.time() - t0 < 10:
+                self.log("bridge :%d %s:%d no response from backend" % (port, host, port))
             for s in (src, dst):
                 try:
                     s.shutdown(socket.SHUT_RDWR)
