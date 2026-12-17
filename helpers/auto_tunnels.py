@@ -539,7 +539,7 @@ class AutoTunnels:
                         self.ingest_line(line)
                 cmd = [self.adb_path, "-s", self.serial, "logcat", "--pid=" + pid, "-T", "1", "-v", "brief"]
                 self.logcat_proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
-                                                    stderr=subprocess.STDOUT, bufsize=1,
+                                                    stderr=subprocess.STDOUT,
                                                     creationflags=NO_WINDOW)
                 self.logcat_pid = pid
                 for raw in iter(self.logcat_proc.stdout.readline, b""):
@@ -672,6 +672,10 @@ class AutoTunnels:
             seen.add(port)
             self.add_target("", port, "socket-scan")
             ip = self._decode_proc_ip(rip)
+            # Ports below 1024 are already covered by the per-uid REDIRECT to the
+            # Burp listener; a DNAT to 127.0.0.1:<low port> has nothing to reach.
+            if port < 1024:
+                continue
             if ip and not ip.startswith("127.") and ip not in ("::1", "0.0.0.0", "::"):
                 self.ensure_dnat(ip, port)
 

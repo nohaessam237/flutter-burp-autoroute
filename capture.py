@@ -44,7 +44,15 @@ def _color_enabled():
 
 
 COLOR = _color_enabled()
-TAG_COLORS = {"[ok]": "32", "[warn]": "33", "[fail]": "31", "[info]": "36", "notice:": "33"}
+# tag -> (label, color). Labels are padded so detail lines line up under them.
+TAGS = {
+    "[ok]": ("[OK]  ", "32"),
+    "[warn]": ("[WARN]", "33"),
+    "[fail]": ("[FAIL]", "31"),
+    "[info]": ("[INFO]", "36"),
+    "[cmd]": ("[cmd] ", "34;1"),
+}
+TOTAL_STEPS = 6
 
 
 def paint(text, code):
@@ -53,10 +61,17 @@ def paint(text, code):
 
 def say(msg=""):
     msg = str(msg)
-    for tag, code in TAG_COLORS.items():
+    for tag, (label, code) in TAGS.items():
         if msg.startswith(tag):
-            msg = paint(tag, code) + msg[len(tag):]
+            body = msg[len(tag):].lstrip()
+            color_body = code if tag in ("[ok]", "[warn]", "[fail]", "[cmd]") else None
+            msg = " " + paint(label, code) + " " + (paint(body, color_body) if color_body else body)
             break
+    else:
+        if msg.startswith("       "):
+            msg = "        " + msg.lstrip()
+        elif msg.startswith("notice:"):
+            msg = " " + paint("[WARN]", "33") + " " + paint(msg[len("notice:"):].strip(), "33")
     try:
         print(msg, flush=True)
     except Exception:
@@ -93,6 +108,50 @@ def parse_candidates(text):
             except ValueError:
                 pass
     return out
+
+
+def step(n, title):
+    say("")
+    say(paint("[%s] === STEP %d/%d: %s ===" % (time.strftime("%H:%M:%S"), n, TOTAL_STEPS, title), "36"))
+
+
+def cmd(text):
+    say("[cmd] " + text)
+
+
+def banner(mode):
+    line = "=" * 64
+    say(paint(" flutter-burp-autoroute - Android -> Burp", "1;36"))
+    say(paint(" mode=%s  kit=%s" % (mode, HERE), "36"))
+    say(paint(line, "36"))
+
+
+def invisible_proxying(host, port, timeout=3.0):
+    """Return True if the Burp listener accepts non-proxy requests (invisible
+    proxying on), False if it rejects them, None if it could not be checked.
+
+    The probe sends a plain origin-form request. With invisible proxying off,
+    Burp answers that the first line did not contain an absolute URL. With it
+    on, Burp tries the upstream named in Host (a closed local port), fails fast
+    and answers with a different error. Nothing leaves the laptop."""
+    req = (b"GET / HTTP/1.1\r\nHost: 127.0.0.1:9\r\n"
+           b"User-Agent: flutter-burp-autoroute-probe\r\nConnection: close\r\n\r\n")
+    try:
+        s = socket.create_connection((host, int(port)), timeout=timeout)
+        s.settimeout(timeout)
+        s.sendall(req)
+        data = b""
+        while len(data) < 8192:
+            chunk = s.recv(4096)
+            if not chunk:
+                break
+            data += chunk
+        s.close()
+    except Exception:
+        return None
+    if not data:
+        return None
+    return b"absolute url" not in data.lower()
 
 
 def pick_package(pkgs, running):
@@ -162,7 +221,10 @@ def main():
 
     os.makedirs(STATE, exist_ok=True)
     os.makedirs(LOGS, exist_ok=True)
-    say(paint("flutter-burp-autoroute quickstart (android -> burp)", "1;36"))
+    banner("auto" if args.package in ("", "auto") else "package")
+
+    step(1, "Environment (adb / python)")
+    say("[ok] python: %s (%s)" % (sys.executable, sys.version.split()[0]))
 
     adb_path = at.find_adb()
     if not adb_path:
@@ -181,6 +243,8 @@ def main():
         except Exception as exc:
             return 125, repr(exc)
 
+    step(2, "Device (adb authorized / root / model)")
+    cmd("adb devices")
     rc, out = adb_raw("devices")
     devs = []
     for line in out.splitlines():
@@ -206,6 +270,7 @@ def main():
         return adb("shell", cmd, timeout=timeout)
 
     su_prefix = None
+    cmd("adb -s %s shell su -M -c 'id'" % serial)
     for pfx in ("su -M -c", "su -c"):
         rc, out = adb("shell", pfx + " id", timeout=10)
         if rc == 0 and "uid=0" in out:
@@ -213,6 +278,16 @@ def main():
             break
     if su_prefix:
         say("[ok]   root: yes (%s)" % su_prefix)
+    rc_m, model = adb("shell", "getprop ro.product.model", timeout=8)
+    rc_a, api = adb("shell", "getprop ro.build.version.sdk", timeout=8)
+    rc_r, rel = adb("shell", "getprop ro.build.version.release", timeout=8)
+    if rc_m == 0 and rc_a == 0:
+        say("       %s - Android %s (API %s)" % (model.strip(), rel.strip(), api.strip()))
+        try:
+            if int(api.strip()) >= 34:
+                say("[warn] Android 14+ keeps system CAs in the Conscrypt APEX; CA trust is experimental here.")
+        except ValueError:
+            pass
     else:
         say("[warn] root: no working su (tried 'su -M -c' and 'su -c')")
         say("       system CA install, per-uid redirects, and hosts mapping need root.")
@@ -222,6 +297,7 @@ def main():
             return 1, "no working su"
         return adb("shell", su_prefix + " " + shlex.quote(cmd), timeout=timeout)
 
+    step(3, "Target app")
     package_arg = (args.package or "auto").strip()
     package = package_arg
     if package == "auto":
@@ -268,6 +344,7 @@ def main():
     else:
         say("[ok]   target app (fixed): %s" % package)
 
+    step(4, "Burp listeners (explicit proxy / invisible proxying)")
     cands = parse_candidates(args.burp)
     burp_ports = sorted({p for _, p in cands})
     notice = ("notice: burp is not listening on %s.\n"
@@ -290,6 +367,28 @@ def main():
     else:
         say("[ok]   burp listener detected on %s" % ", ".join("%s:%d" % c for c in up))
 
+    # The first candidate is the explicit proxy used by the bridge, the last one
+    # is the plain listener that receives redirected traffic.
+    explicit = cands[0] if len(cands) > 1 else None
+    plain = cands[-1] if cands else None
+    if explicit and explicit not in up:
+        say("[warn] no explicit proxy listener on %s:%d. apps that use ports above 1024"
+            % explicit)
+        say("       (for example 8443) will not be captured. add a normal listener on that port.")
+    if plain and plain in up:
+        inv = invisible_proxying(*plain)
+        if inv is False:
+            say("[warn] 'Support invisible proxying' is OFF on %s:%d." % plain)
+            say("       redirected requests will fail in the app and nothing will show in HTTP history.")
+            say("       fix: Burp > Proxy > Proxy settings > select %s:%d > Edit >" % plain)
+            say("            Request handling > tick 'Support invisible proxying' > OK")
+        elif inv is True:
+            say("[ok]   invisible proxying is on (%s:%d)" % plain)
+        else:
+            say("[info] could not check invisible proxying on %s:%d - make sure it is enabled" % plain)
+            say("       (Proxy settings > listener > Edit > Request handling).")
+
+    step(5, "Burp CA (download / system store install)")
     if args.no_ca:
         say("[info] burp CA install skipped (--no-ca)")
     elif not su_prefix:
@@ -317,6 +416,7 @@ def main():
         else:
             say("[warn] %s" % res.get("message"))
 
+    step(6, "Background daemon (follow app / tunnels / hosts)")
     daemon_args = [sys.executable, os.path.join(HELPERS, "auto_tunnels.py"),
                    "--kit-root", HERE, "--package", package_arg]
     if serial:
@@ -356,8 +456,11 @@ def main():
             say("[warn] auto_tunnels exited immediately - see %s" % os.path.join(LOGS, "auto_tunnels.boot.log"))
 
     say("")
-    say("next:")
-    say("  - open the target app and use it normally; new hosts and ports are added automatically")
+    say(paint("=" * 64, "36"))
+    say(paint(" READY - open the app on the device and use it; requests appear in Burp > Proxy > HTTP history", "1;32"))
+    say(paint("=" * 64, "36"))
+    say("")
+    say("  new hosts and ports are added automatically while the app runs")
     say("  - status : python capture.py --status")
     say("  - stop   : python capture.py --stop")
     say("  - cleanup: python capture.py --cleanup  (add --remove-ca to unmount kit CA bind mounts)")
