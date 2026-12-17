@@ -101,11 +101,33 @@ python capture.py --serial <id>            # pick a device when several are atta
 
 ## Cleanup
 
-`--cleanup` stops the daemon, removes the `adb reverse` tunnels the kit created, removes nat `REDIRECT` and `DNAT` rules for the app UID, and unmounts the hosts file. It prints a table of what it removed and exits 1 if anything failed. Running it twice is safe.
+Run this when you finish testing. It puts the device back the way it was, with nothing to undo by hand.
 
-Note that the iptables sweep removes every nat `REDIRECT` rule (and `DNAT` to `127.0.0.1`) for the app UID, including rules you added by hand with `device/setup_redirect.sh`. If the app was reinstalled since the last run, rules for both the old and new UID are removed.
+```powershell
+python capture.py --cleanup
+python capture.py --cleanup --remove-ca                   # also unmount the Burp CA
+python capture.py --cleanup --package com.example.app     # no state from a previous run
+```
 
-The Burp CA stays installed unless you add `--remove-ca`.
+| What | Removed |
+|---|---|
+| Background daemon and bridge listeners | yes |
+| `adb reverse` tunnels created by the kit | yes |
+| nat `REDIRECT` / `DNAT` rules for the app UID | yes |
+| Device-wide DNS redirect (`udp/53 DNAT` from DNS mode) | yes |
+| IPv6 disabled on `wlan0` by DNS mode | re-enabled |
+| Hosts file bind mount | yes |
+| Burp CA bind mounts | only with `--remove-ca` |
+
+It prints a table with the result of each item and exits 1 if anything failed. Running it twice is safe; the second run reports `nothing to clean`.
+
+Things to know:
+
+- The UID sweep removes every nat `REDIRECT` rule (and `DNAT` to `127.0.0.1`) for the app UID, including rules you added by hand with `device/setup_redirect.sh`.
+- If the app was reinstalled since the last run, rules for both the old and the new UID are removed.
+- Without saved state (`state\auto_tunnels.json`), pass `--package` so the kit can find the UID, and all `adb reverse` tunnels on the device are removed after a warning.
+- The DNS redirect is device-wide: while it is in place every app on the device resolves names through the laptop. If the laptop relay stops or the laptop IP changes, the whole device loses DNS. Always run `--cleanup` after using DNS mode.
+- The DNS relay process on the laptop (`start_dns.cmd`) is not stopped. It has no effect on the device once the redirect is removed; close it or leave it.
 
 ## Daemon details
 
@@ -149,6 +171,8 @@ powershell -ExecutionPolicy Bypass -File daily_setup.ps1 -Config D:\engagements\
 
 `config.json` is ignored by git. Relative `-Config` paths are resolved from the script folder.
 
+When `dns.enabled` is true the script adds a device-wide DNS redirect. Run `python capture.py --cleanup --package <package>` when you are done.
+
 | Key | Meaning |
 |---|---|
 | `serial` | adb serial; empty picks the single attached device |
@@ -158,7 +182,7 @@ powershell -ExecutionPolicy Bypass -File daily_setup.ps1 -Config D:\engagements\
 | `lan_ip` | laptop LAN IP, or `auto` |
 | `dns.enabled`, `dns.zone`, `dns.probe_host`, `dns.upstreams` | optional DNS relay for an internal zone |
 | `relays` | optional plain TCP relays, `{ "listen": 9000, "target": "host:port" }` |
-| `disable_ipv6_on_device` | disable IPv6 on wlan0 so the IPv4-only DNS redirect is used |
+| `disable_ipv6_on_device` | disable IPv6 on wlan0 so the IPv4-only DNS redirect is used (`--cleanup` re-enables it) |
 
 ## Full diagnostic script
 
@@ -185,6 +209,7 @@ Other flags: `-Serial`, `-Package`, `-Zone`, `-Ports`, `-BurpPort`, `-LanIp`, `-
 | App works, Burp shows nothing | Invisible proxying off, or traffic is QUIC | Enable invisible proxying; block UDP 443 for the app (`BLOCK_QUIC=1 device/setup_redirect.sh`) |
 | Works, then stops after reinstall | App UID changed | The daemon re-reads it; for manual rules re-run `setup_redirect.sh` |
 | Works, then stops after reboot | Mounts, reverses and iptables are not persistent | The daemon re-applies them when the device reconnects |
+| Every app on the device says "no internet" after testing | DNS redirect left behind by DNS mode | `python capture.py --cleanup` |
 
 More detail is in `docs/manual-runbook.md`.
 

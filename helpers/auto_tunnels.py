@@ -1452,6 +1452,42 @@ class AutoTunnels:
                 if len(rows) == iptables_rows_start:
                     add("iptables sweep uid %d" % uid, "sweep", "not present")
 
+            # DNS mode (Capture-Mobile.ps1 -Zone, daily_setup.ps1 dns.enabled) adds a
+            # device-wide udp/53 DNAT to the laptop and may disable IPv6 on wlan0.
+            # Neither is tied to the app uid, so the sweep above does not catch them.
+            if have_su:
+                rc2, out2 = self.su("iptables -t nat -S OUTPUT", timeout=15)
+                dns_rules = []
+                if rc2 == 0:
+                    for line in out2.splitlines():
+                        line = line.strip()
+                        if (line.startswith("-A OUTPUT ") and " -p udp" in line
+                                and re.search(r"--dport 53(?:\s|$)", line)
+                                and " -j DNAT" in line and "--to-destination" in line):
+                            dns_rules.append(line[len("-A OUTPUT "):])
+                if not dns_rules:
+                    add("iptables dns redirect", "remove", "not present")
+                for spec in dns_rules:
+                    rc3, out3 = self.su("iptables -t nat -D OUTPUT " + spec, timeout=15)
+                    m = re.search(r"--to-destination\s+(\S+)", spec)
+                    label = "iptables dns redirect -> %s" % (m.group(1) if m else "?")
+                    if rc3 == 0:
+                        add(label, "remove", "removed")
+                    else:
+                        add(label, "remove", "FAILED: %s" % (out3[:120] or ("rc %d" % rc3)))
+
+                rc2, out2 = self.su("cat /proc/sys/net/ipv6/conf/wlan0/disable_ipv6", timeout=10)
+                if rc2 == 0 and out2.strip() == "1":
+                    rc3, out3 = self.su("sysctl -w net.ipv6.conf.wlan0.disable_ipv6=0", timeout=10)
+                    if rc3 == 0:
+                        add("ipv6 on wlan0", "enable", "removed")
+                    else:
+                        add("ipv6 on wlan0", "enable", "FAILED: %s" % (out3[:120] or ("rc %d" % rc3)))
+                else:
+                    add("ipv6 on wlan0", "enable", "not present")
+            else:
+                add("iptables dns redirect", "remove", "FAILED: no working su")
+
             if have_su:
                 if self._hosts_bind_active():
                     rc2, out2 = self.su("umount /system/etc/hosts", timeout=15)
@@ -1553,7 +1589,7 @@ def main():
     ap.add_argument("--redirect-port", type=int, default=8080, help="local reverse port for low-port redirects")
     ap.add_argument("--once", action="store_true", help="run one cycle and exit")
     ap.add_argument("--status", action="store_true", help="print state and attached reverses")
-    ap.add_argument("--cleanup", action="store_true", help="stop the daemon and restore device state (removes nat REDIRECT/DNAT rules for the app uid, including ones added by hand)")
+    ap.add_argument("--cleanup", action="store_true", help="stop the daemon and restore device state: adb reverses, nat REDIRECT/DNAT rules for the app uid (including ones added by hand), the device-wide DNS redirect, IPv6 on wlan0, hosts mount")
     ap.add_argument("--remove-ca", action="store_true", help="with --cleanup, also unmount kit CA bind mounts")
     a = ap.parse_args()
     if a.remove_ca and not a.cleanup:

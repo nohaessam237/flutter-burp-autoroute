@@ -78,7 +78,7 @@ def main():
     ap.add_argument("--interval", default="", help="poll interval in seconds (default 10)")
     ap.add_argument("--status", action="store_true", help="show daemon status")
     ap.add_argument("--stop", action="store_true", help="stop the background daemon")
-    ap.add_argument("--cleanup", action="store_true", help="stop the daemon and restore device state (removes nat REDIRECT/DNAT rules for the app uid, including ones added by hand)")
+    ap.add_argument("--cleanup", action="store_true", help="stop the daemon and restore device state: adb reverses, nat REDIRECT/DNAT rules for the app uid (including ones added by hand), the device-wide DNS redirect, IPv6 on wlan0, hosts mount")
     ap.add_argument("--remove-ca", action="store_true", help="with --cleanup, also unmount kit CA bind mounts")
     ap.add_argument("--foreground", action="store_true", help="run the daemon in the foreground")
     a = ap.parse_args()
