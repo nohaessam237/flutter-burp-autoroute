@@ -51,7 +51,7 @@ With no arguments it opens a menu:
   0  exit
 ```
 
-Type a number or a name; Enter alone picks `start`. Then open the app on the device. Requests show up in Burp > Proxy > HTTP history.
+Type a number or a name; Enter alone picks `start`. The tool walks through six checks. If something in Burp is missing it tells you what to change and waits for you. At the end it shows a live view of the hosts, tunnels and traffic it picks up while you use the app (Ctrl+C leaves the view; capture keeps running).
 
 The same actions as flags, for scripts:
 

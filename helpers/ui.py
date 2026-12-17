@@ -13,6 +13,10 @@ BANNER = r"""
 /_/ /_/\__,_/\__/\__/\___/_/        /_.___/\__,_/_/  / .___/
                                                     /_/""".strip("\n")
 
+VERSION = "1.0.0"
+AUTHOR = "Nyxarion"
+REPO = "github.com/nohaessam237/flutter-burp-autoroute"
+
 # Banner gradient, top to bottom (256-colour codes).
 GRADIENT = ["38;5;51", "38;5;45", "38;5;39", "38;5;33", "38;5;27", "38;5;21"]
 
@@ -56,6 +60,8 @@ SYM = {
     "cmd": "›" if UNICODE else ">",
     "dot": "●" if UNICODE else "o",
     "rule": "─" if UNICODE else "-",
+    "moon": "☾" if UNICODE else "(",
+    "sep": "·" if UNICODE else "-",
 }
 SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏" if UNICODE else "|/-\\"
 
@@ -86,11 +92,19 @@ def _write(line):
         sys.stdout.flush()
 
 
+def signature():
+    sep = dim("  %s  " % SYM["sep"])
+    return (paint(SYM["moon"] + " " + AUTHOR, "1;38;5;141") + sep
+            + dim(REPO) + sep + dim("v" + VERSION))
+
+
 def banner(subtitle, info):
     print()
     for i, line in enumerate(BANNER.splitlines()):
         _write("  " + paint(line, GRADIENT[min(i, len(GRADIENT) - 1)]))
-    _write("  " + paint("autoroute", "1;38;5;51") + dim("  ·  " if UNICODE else "  -  ") + subtitle)
+    _write("  " + paint("autoroute", "1;38;5;51") + dim("  %s  " % SYM["sep"]) + subtitle)
+    _write("  " + signature())
+    _write("")
     _write("  " + dim(info))
 
 

@@ -128,14 +128,14 @@ def pick_package(pkgs, running, forced=False):
     order = running + [p for p in pkgs if p not in running]
     say("")
     title = "choose the app to capture:" if forced else "no app is in the foreground. choose the app to capture:"
-    say(paint(title, "1"))
-    say("  %s  auto - follow whatever app you open on the device" % paint(" 0", "36"))
+    say("   " + paint(title, "1"))
+    say("   %s  %s" % (paint(" 0", "1;36"), ui.dim("auto - follow whatever app you open on the device")))
     for i, p in enumerate(order, 1):
         mark = paint("  (running)", "32") if p in running else ""
-        say("  %s  %s%s" % (paint("%2d" % i, "36"), p, mark))
+        say("   %s  %s%s" % (paint("%2d" % i, "1;36"), p, mark))
     while True:
         try:
-            ans = input("select [0]: ").strip()
+            ans = input("   select [0]: ").strip()
         except (EOFError, KeyboardInterrupt):
             say("")
             return "auto"
@@ -146,6 +146,56 @@ def pick_package(pkgs, running, forced=False):
         if ans in order:
             return ans
         say("[warn] enter a number from the list, or press Enter for auto")
+
+
+WATCH_RULES = [
+    # (regex on the daemon log message, kind, format)
+    (r"package (?:switched: \S+ -> |auto-detected[^:]*: )(\S+)", "app", "{0}"),
+    (r"discovered target (\S+) \(", "host", "{0}"),
+    (r"discovered port (\d+) via", "host", "port {0} (name comes from SNI/Host)"),
+    (r"hosts mapping updated: (.+)", "hosts", "{0} -> 127.0.0.1 on the device"),
+    (r"added adb reverse tcp:(\d+)", "tunnel", "device :{0} -> laptop :{0}"),
+    (r"added iptables redirect uid \d+ :(\d+) -> :(\d+)", "tunnel", "redirect :{0} -> Burp :{1}"),
+    (r"started bridge listener 127\.0\.0\.1:(\d+)", "tunnel", "bridge :{0} -> Burp :8083"),
+    (r"bridge :\d+ (\S+) via burp \S+ (.*)", "traffic", "{0} -> Burp {1}"),
+    (r"(notice: burp is not listening.*)", "warn", "{0}"),
+    (r"((?:bridge|hosts|dnat|listener|iptables|adb reverse|burp ca).*fail.*)", "warn", "{0}"),
+    (r"(no foreground third-party app detected.*)", "warn", "{0}"),
+]
+WATCH_STYLE = {"app": ("1;35", "app    "), "host": ("1;36", "found  "), "hosts": ("36", "hosts  "),
+               "tunnel": ("1;34", "tunnel "), "traffic": ("1;32", "traffic"), "warn": ("1;33", "warning")}
+
+
+def watch(log_path):
+    """Follow the daemon log and show what it does, until Ctrl+C."""
+    compiled = [(re.compile(r), k, f) for r, k, f in WATCH_RULES]
+    say("")
+    say("   " + ui.bold("live view") + ui.dim("  (Ctrl+C leaves the view; capture keeps running)"))
+    say("")
+    pos = os.path.getsize(log_path) if os.path.exists(log_path) else 0
+    try:
+        while True:
+            if not os.path.exists(log_path):
+                time.sleep(1.0)
+                continue
+            with open(log_path, encoding="utf-8", errors="replace") as f:
+                f.seek(pos)
+                chunk = f.read()
+                pos = f.tell()
+            for raw in chunk.splitlines():
+                msg = raw[20:] if len(raw) > 20 and raw[4] == "-" else raw
+                for rx, kind, fmt in compiled:
+                    m = rx.search(msg)
+                    if m:
+                        code, label = WATCH_STYLE[kind]
+                        say("   %s %s  %s" % (ui.dim(time.strftime("%H:%M:%S")),
+                                              paint(label, code), fmt.format(*m.groups())))
+                        break
+            with ui.spin("watching the app"):
+                time.sleep(1.0)
+    except KeyboardInterrupt:
+        say("")
+        say("[info] left the live view. capture is still running; 'python capture.py --cleanup' when done")
 
 
 MENU = [
@@ -169,7 +219,7 @@ def main_menu(args):
     names = [m[0] for m in MENU]
     while True:
         try:
-            ans = input("choose [1]: ").strip().lower()
+            ans = input("   choose [1]: ").strip().lower()
         except (EOFError, KeyboardInterrupt):
             say("")
             return None
@@ -225,10 +275,12 @@ def main():
     ap.add_argument("--remove-ca", action="store_true", help="with --cleanup, also unmount kit CA bind mounts")
     args = ap.parse_args()
     args.force_pick = False
+    args.menu_shown = False
     if len(sys.argv) == 1 and sys.stdin.isatty():
         args = main_menu(args)
         if args is None:
             return 0
+        args.menu_shown = True
 
     if args.remove_ca and not args.cleanup:
         ap.error("--remove-ca requires --cleanup")
@@ -249,7 +301,11 @@ def main():
 
     os.makedirs(STATE, exist_ok=True)
     os.makedirs(LOGS, exist_ok=True)
-    banner("auto" if args.package in ("", "auto") else "package")
+    mode = "auto" if args.package in ("", "auto") else "package"
+    if args.menu_shown:
+        say("  " + ui.dim("mode: %s   kit: %s" % (mode, HERE)))
+    else:
+        banner(mode)
 
     step(1, "Environment")
     say("[ok] python: %s (%s)" % (sys.executable, sys.version.split()[0]))
@@ -380,46 +436,70 @@ def main():
     step(4, "Burp listeners")
     cands = parse_candidates(args.burp)
     burp_ports = sorted({p for _, p in cands})
-    notice = ("notice: Burp is not listening on %s\n"
-              "        add 127.0.0.1:8083 (default) and 127.0.0.1:8080 (Support invisible proxying)\n"
-              "        the daemon keeps retrying until Burp is up"
-              % ", ".join("%s:%d" % c for c in cands))
-    with ui.spin("looking for Burp listeners"):
-        up = [(h, p) for h, p in cands if port_open(h, p)]
-    if not up:
-        say(notice)
-        deadline = time.time() + max(0.0, args.wait_burp)
-        while not up and time.time() < deadline:
-            time.sleep(2.0)
-            up = [(h, p) for h, p in cands if port_open(h, p)]
-        if up:
-            say("[ok]   burp listener detected on %s" % ", ".join("%s:%d" % c for c in up))
-        elif args.wait_burp > 0:
-            say("[warn] burp still not listening after %ds - continuing; the daemon keeps checking." % int(args.wait_burp))
-    else:
-        say("[ok]   burp listener detected on %s" % ", ".join("%s:%d" % c for c in up))
-
     # The first candidate is the explicit proxy used by the bridge, the last one
     # is the plain listener that receives redirected traffic.
     explicit = cands[0] if len(cands) > 1 else None
     plain = cands[-1] if cands else None
-    if up and explicit and explicit not in up:
-        say("[warn] no explicit proxy listener on %s:%d. apps that use ports above 1024"
-            % explicit)
-        say("       (for example 8443) will not be captured. add a normal listener on that port.")
-    if plain and plain in up:
-        with ui.spin("testing invisible proxying"):
-            inv = invisible_proxying(*plain)
-        if inv is False:
-            say("[warn] 'Support invisible proxying' is OFF on %s:%d." % plain)
-            say("       redirected requests will fail in the app and nothing will show in HTTP history.")
-            say("       fix: Burp > Proxy > Proxy settings > select %s:%d > Edit >" % plain)
-            say("            Request handling > tick 'Support invisible proxying' > OK")
-        elif inv is True:
-            say("[ok]   invisible proxying is on (%s:%d)" % plain)
+    interactive = sys.stdin.isatty() and not args.no_prompt
+
+    def check_burp():
+        """Return a list of (problem, fix lines). Prints what is fine."""
+        problems = []
+        with ui.spin("looking for Burp listeners"):
+            up = [(h, p) for h, p in cands if port_open(h, p)]
+        if plain and plain not in up:
+            problems.append(("no Burp listener on %s:%d" % plain, [
+                "Burp > Proxy > Proxy settings > Proxy listeners > Add",
+                "bind to %s:%d, then Request handling > tick 'Support invisible proxying'" % plain]))
         else:
-            say("[info] could not check invisible proxying on %s:%d - make sure it is enabled" % plain)
-            say("       (Proxy settings > listener > Edit > Request handling).")
+            say("[ok]   listener %s:%d (redirected traffic)" % plain)
+            with ui.spin("testing invisible proxying"):
+                inv = invisible_proxying(*plain)
+            if inv is False:
+                problems.append(("'Support invisible proxying' is off on %s:%d" % plain, [
+                    "without it the app shows a network error and HTTP history stays empty",
+                    "Burp > Proxy > Proxy settings > select %s:%d > Edit" % plain,
+                    "Request handling > tick 'Support invisible proxying' > OK"]))
+            elif inv is True:
+                say("[ok]   invisible proxying is on")
+            else:
+                say("[info] could not test invisible proxying; make sure it is ticked")
+        if explicit and explicit not in up:
+            problems.append(("no Burp listener on %s:%d" % explicit, [
+                "needed for apps that use ports above 1024 (8443, 9000, ...)",
+                "Burp > Proxy > Proxy settings > Proxy listeners > Add",
+                "bind to %s:%d, default settings" % explicit]))
+        elif explicit:
+            say("[ok]   listener %s:%d (high ports)" % explicit)
+        return problems
+
+    problems = check_burp()
+    while problems:
+        for title, fix in problems:
+            say("[warn] " + title)
+            for i, f in enumerate(fix, 1):
+                say("       %s" % f)
+        if not interactive:
+            if args.wait_burp > 0:
+                with ui.spin("waiting up to %ds for Burp" % int(args.wait_burp)):
+                    deadline = time.time() + args.wait_burp
+                    while time.time() < deadline and any(not port_open(*c) for c in cands):
+                        time.sleep(2.0)
+                args.wait_burp = 0
+                problems = check_burp()
+                continue
+            say("[info] continuing; the daemon keeps retrying until Burp is ready")
+            break
+        say("")
+        try:
+            ans = input("   fix it in Burp, then press Enter to check again (s = skip): ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            say("")
+            break
+        if ans == "s":
+            say("[info] skipped; the daemon keeps retrying until Burp is ready")
+            break
+        problems = check_burp()
 
     step(5, "Burp CA")
     if args.no_ca:
@@ -448,7 +528,9 @@ def main():
             say("[warn] burp CA found (hash %s) but install failed: %s"
                 % (res.get("hash"), res.get("install_message") or res.get("message")))
         else:
-            say("[warn] %s" % res.get("message"))
+            say("[warn] Burp CA not found")
+            say("       open Burp (with the 8080 listener) and run again, or save the CA in DER")
+            say("       format as %s, or pass --burp-ca <file>" % os.path.join("state", "burp_ca.der"))
 
     step(6, "Background daemon")
     daemon_args = [sys.executable, os.path.join(HELPERS, "auto_tunnels.py"),
@@ -475,33 +557,46 @@ def main():
         say("[info] --no-daemon: environment prepared, daemon not started.")
         return 0
 
+    # A daemon left over from an earlier run follows whatever it was started
+    # with. Restart it so the app chosen now is the one that gets captured.
     pid = sat.read_pid()
     if pid and sat.pid_alive(pid):
-        say("[ok]   auto_tunnels already running (pid %d) - run 'python capture.py --stop' first to restart" % pid)
+        # Cleanup stops it and removes its rules, reverses and hosts mount (the
+        # CA stays). The new daemon re-creates what the new target needs.
+        with ui.spin("stopping the previous run and removing its rules"):
+            subprocess.run([sys.executable, os.path.join(HELPERS, "auto_tunnels.py"),
+                            "--kit-root", HERE, "--serial", serial, "--cleanup"],
+                           cwd=HERE, capture_output=True, timeout=120,
+                           creationflags=at.NO_WINDOW)
+            for _ in range(20):
+                if not sat.pid_alive(pid):
+                    break
+                time.sleep(0.25)
+        say("[info] replaced the daemon from the previous run (pid %d)" % pid)
+    flags = (0x00000200 | 0x08000000) if os.name == "nt" else 0
+    with open(os.path.join(LOGS, "auto_tunnels.boot.log"), "ab") as boot:
+        p = subprocess.Popen(daemon_args, cwd=HERE, stdin=subprocess.DEVNULL,
+                             stdout=boot, stderr=boot, creationflags=flags, close_fds=True)
+    with ui.spin("starting the background daemon"):
+        time.sleep(1.5)
+    if sat.pid_alive(p.pid):
+        say("[ok]   auto_tunnels started in background (pid %d)" % p.pid)
     else:
-        flags = (0x00000200 | 0x08000000) if os.name == "nt" else 0
-        with open(os.path.join(LOGS, "auto_tunnels.boot.log"), "ab") as boot:
-            p = subprocess.Popen(daemon_args, cwd=HERE, stdin=subprocess.DEVNULL,
-                                 stdout=boot, stderr=boot, creationflags=flags, close_fds=True)
-        with ui.spin("starting the background daemon"):
-            time.sleep(1.5)
-        if sat.pid_alive(p.pid):
-            say("[ok]   auto_tunnels started in background (pid %d)" % p.pid)
-        else:
-            say("[warn] auto_tunnels exited immediately - see %s" % os.path.join(LOGS, "auto_tunnels.boot.log"))
+        say("[warn] auto_tunnels exited immediately - see %s" % os.path.join(LOGS, "auto_tunnels.boot.log"))
 
     say("")
     ui.rule()
     ui.route_animation()
-    say("   " + paint("READY", "1;32") + "  open the app on the device; requests appear in "
-        + ui.bold("Burp > Proxy > HTTP history"))
+    say("   " + paint("READY", "1;32"))
     ui.rule()
     say("")
-    for name, what in (("status", "python capture.py --status"),
-                       ("stop", "python capture.py --stop"),
-                       ("cleanup", "python capture.py --cleanup"),
-                       ("log", os.path.join(LOGS, "auto_tunnels.log"))):
-        say("   %s %s" % (ui.dim("%-8s" % name), what))
+    say("   " + ui.bold("now:"))
+    say("   1. open %s on the device" % (ui.bold(package_arg) if package_arg != "auto" else "the app"))
+    say("   2. use it: log in, open screens, press buttons")
+    say("   3. watch Burp > Proxy > HTTP history")
+    say("   4. when you finish: " + ui.bold("python capture.py --cleanup"))
+    if sys.stdin.isatty() and sys.stdout.isatty() and not args.no_prompt:
+        watch(os.path.join(LOGS, "auto_tunnels.log"))
     return 0
 
 
