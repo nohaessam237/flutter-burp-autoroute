@@ -1480,7 +1480,7 @@ class AutoTunnels:
                 if rc2 == 0 and out2.strip() == "1":
                     rc3, out3 = self.su("sysctl -w net.ipv6.conf.wlan0.disable_ipv6=0", timeout=10)
                     if rc3 == 0:
-                        add("ipv6 on wlan0", "enable", "removed")
+                        add("ipv6 on wlan0", "enable", "enabled")
                     else:
                         add("ipv6 on wlan0", "enable", "FAILED: %s" % (out3[:120] or ("rc %d" % rc3)))
                 else:
@@ -1550,7 +1550,7 @@ class AutoTunnels:
         print("%s  %s  %s" % ("-" * item_w, "-" * act_w, "-" * 24))
         for item, action, result in rows:
             print("%-*s  %-*s  %s" % (item_w, item, act_w, action, result))
-        if failures == 0 and not any(result == "removed" for _, _, result in rows):
+        if failures == 0 and not any(result in ("removed", "enabled") for _, _, result in rows):
             print("nothing to clean")
         return 1 if failures else 0
 
