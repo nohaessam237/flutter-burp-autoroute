@@ -39,15 +39,27 @@ cd flutter-burp-autoroute
 python capture.py
 ```
 
-Open the app on the device. Requests show up in Burp > Proxy > HTTP history.
+With no arguments it opens a menu:
+
+```
+  1  start       capture traffic from whatever app you open on the device
+  2  app         pick one installed app and capture only that app
+  3  status      show the daemon, tunnels and redirect rules
+  4  stop        stop the background daemon, keep the device setup
+  5  cleanup     stop everything and restore the device
+  6  cleanup-ca  same as cleanup, and also remove the Burp CA
+  0  exit
+```
+
+Type a number or a name; Enter alone picks `start`. Then open the app on the device. Requests show up in Burp > Proxy > HTTP history.
+
+The same actions as flags, for scripts:
 
 ```powershell
 python capture.py --package com.example.app   # capture one app
 python capture.py --status                    # what is running
 python capture.py --cleanup                   # restore the device when done
 ```
-
-If no app is open, `capture.py` lists the installed apps to choose from.
 
 ## Limitations
 

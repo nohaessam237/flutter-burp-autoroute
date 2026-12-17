@@ -115,7 +115,7 @@ def step(n, title):
     say(paint("[%s] === STEP %d/%d: %s ===" % (time.strftime("%H:%M:%S"), n, TOTAL_STEPS, title), "36"))
 
 
-def cmd(text):
+def show_cmd(text):
     say("[cmd] " + text)
 
 
@@ -154,11 +154,12 @@ def invisible_proxying(host, port, timeout=3.0):
     return b"absolute url" not in data.lower()
 
 
-def pick_package(pkgs, running):
+def pick_package(pkgs, running, forced=False):
     """Ask which installed third-party app to capture. Enter keeps auto mode."""
     order = running + [p for p in pkgs if p not in running]
     say("")
-    say(paint("no app is in the foreground. choose the app to capture:", "1"))
+    title = "choose the app to capture:" if forced else "no app is in the foreground. choose the app to capture:"
+    say(paint(title, "1"))
     say("  %s  auto - follow whatever app you open on the device" % paint(" 0", "36"))
     for i, p in enumerate(order, 1):
         mark = paint("  (running)", "32") if p in running else ""
@@ -176,6 +177,60 @@ def pick_package(pkgs, running):
         if ans in order:
             return ans
         say("[warn] enter a number from the list, or press Enter for auto")
+
+
+MENU = [
+    ("start", "capture traffic from whatever app you open on the device"),
+    ("app", "pick one installed app and capture only that app"),
+    ("status", "show the daemon, tunnels and redirect rules"),
+    ("stop", "stop the background daemon, keep the device setup"),
+    ("cleanup", "stop everything and restore the device"),
+    ("cleanup-ca", "same as cleanup, and also remove the Burp CA"),
+]
+
+
+def main_menu(args):
+    """Interactive menu shown when capture.py runs with no arguments."""
+    say(paint(" flutter-burp-autoroute - Android -> Burp", "1;36"))
+    say(paint("=" * 64, "36"))
+    say("")
+    for i, (name, desc) in enumerate(MENU, 1):
+        say("  %s  %-11s %s" % (paint("%d" % i, "36"), paint(name, "1"), desc))
+    say("  %s  %-11s %s" % (paint("0", "36"), paint("exit", "1"), ""))
+    say("")
+    names = [m[0] for m in MENU]
+    while True:
+        try:
+            ans = input("choose [1]: ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            say("")
+            return None
+        if ans == "":
+            ans = "1"
+        if ans in ("0", "exit", "q"):
+            return None
+        if ans.isdigit() and 1 <= int(ans) <= len(MENU):
+            choice = names[int(ans) - 1]
+        else:
+            matches = [ans] if ans in names else [n for n in names if n.startswith(ans)]
+            if len(matches) != 1:
+                say("[warn] type a number or a name from the list")
+                continue
+            choice = matches[0]
+        break
+    say("")
+    if choice == "app":
+        args.force_pick = True
+    elif choice == "status":
+        args.status = True
+    elif choice == "stop":
+        args.stop = True
+    elif choice == "cleanup":
+        args.cleanup = True
+    elif choice == "cleanup-ca":
+        args.cleanup = True
+        args.remove_ca = True
+    return args
 
 
 def main():
@@ -201,6 +256,11 @@ def main():
     ap.add_argument("--cleanup", action="store_true", help="stop the daemon and restore device state: adb reverses, nat REDIRECT/DNAT rules for the app uid (including ones added by hand), the device-wide DNS redirect, IPv6 on wlan0, hosts mount")
     ap.add_argument("--remove-ca", action="store_true", help="with --cleanup, also unmount kit CA bind mounts")
     args = ap.parse_args()
+    args.force_pick = False
+    if len(sys.argv) == 1 and sys.stdin.isatty():
+        args = main_menu(args)
+        if args is None:
+            return 0
 
     if args.remove_ca and not args.cleanup:
         ap.error("--remove-ca requires --cleanup")
@@ -244,7 +304,7 @@ def main():
             return 125, repr(exc)
 
     step(2, "Device (adb authorized / root / model)")
-    cmd("adb devices")
+    show_cmd("adb devices")
     rc, out = adb_raw("devices")
     devs = []
     for line in out.splitlines():
@@ -270,7 +330,7 @@ def main():
         return adb("shell", cmd, timeout=timeout)
 
     su_prefix = None
-    cmd("adb -s %s shell su -M -c 'id'" % serial)
+    show_cmd("adb -s %s shell su -M -c 'id'" % serial)
     for pfx in ("su -M -c", "su -c"):
         rc, out = adb("shell", pfx + " id", timeout=10)
         if rc == 0 and "uid=0" in out:
@@ -302,8 +362,10 @@ def main():
     package = package_arg
     if package == "auto":
         detected = None
-        rc, dout = sh("dumpsys activity activities | grep -m1 ResumedActivity; "
-                      "dumpsys window windows | grep -m1 mCurrentFocus", timeout=12)
+        dout = ""
+        if not args.force_pick:
+            rc, dout = sh("dumpsys activity activities | grep -m1 ResumedActivity; "
+                          "dumpsys window windows | grep -m1 mCurrentFocus", timeout=12)
         for m in re.finditer(r"u\d+\s+([A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+)/", dout):
             detected = m.group(1)
             break
@@ -326,7 +388,7 @@ def main():
                 lines = set(ps.split())
                 running = [p for p in pkgs if p in lines]
             if pkgs and not args.no_prompt and sys.stdin.isatty():
-                package = pick_package(pkgs, running)
+                package = pick_package(pkgs, running, forced=args.force_pick)
                 if package == "auto":
                     say("[ok]   target app: auto (follows the app you open on the device)")
                 else:
