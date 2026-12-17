@@ -25,7 +25,38 @@ PIDFILE = os.path.join(STATE, "auto_tunnels.pid")
 IGNORE_RX = getattr(at, "IGNORE_PACKAGE_RX", re.compile(r"^(android|com\.android\.(systemui|settings|launcher\d*))$"))
 
 
+def _color_enabled():
+    if os.environ.get("NO_COLOR") or not sys.stdout.isatty():
+        return False
+    if os.name == "nt":
+        try:
+            import ctypes
+            k32 = ctypes.windll.kernel32
+            h = k32.GetStdHandle(-11)
+            mode = ctypes.c_uint32()
+            if not k32.GetConsoleMode(h, ctypes.byref(mode)):
+                return False
+            # ENABLE_VIRTUAL_TERMINAL_PROCESSING
+            k32.SetConsoleMode(h, mode.value | 0x0004)
+        except Exception:
+            return False
+    return True
+
+
+COLOR = _color_enabled()
+TAG_COLORS = {"[ok]": "32", "[warn]": "33", "[fail]": "31", "[info]": "36", "notice:": "33"}
+
+
+def paint(text, code):
+    return "\033[%sm%s\033[0m" % (code, text) if COLOR else text
+
+
 def say(msg=""):
+    msg = str(msg)
+    for tag, code in TAG_COLORS.items():
+        if msg.startswith(tag):
+            msg = paint(tag, code) + msg[len(tag):]
+            break
     try:
         print(msg, flush=True)
     except Exception:
@@ -64,6 +95,30 @@ def parse_candidates(text):
     return out
 
 
+def pick_package(pkgs, running):
+    """Ask which installed third-party app to capture. Enter keeps auto mode."""
+    order = running + [p for p in pkgs if p not in running]
+    say("")
+    say(paint("no app is in the foreground. choose the app to capture:", "1"))
+    say("  %s  auto - follow whatever app you open on the device" % paint(" 0", "36"))
+    for i, p in enumerate(order, 1):
+        mark = paint("  (running)", "32") if p in running else ""
+        say("  %s  %s%s" % (paint("%2d" % i, "36"), p, mark))
+    while True:
+        try:
+            ans = input("select [0]: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            say("")
+            return "auto"
+        if ans in ("", "0"):
+            return "auto"
+        if ans.isdigit() and 1 <= int(ans) <= len(order):
+            return order[int(ans) - 1]
+        if ans in order:
+            return ans
+        say("[warn] enter a number from the list, or press Enter for auto")
+
+
 def main():
     ap = argparse.ArgumentParser(
         description="flutter-burp-autoroute quickstart (Burp CA, listeners, follow-the-app daemon)")
@@ -79,6 +134,7 @@ def main():
     ap.add_argument("--wait-burp", type=float, default=0, help="seconds to wait for Burp listeners")
     ap.add_argument("--wait-ca", type=float, default=0, help="seconds to wait for a missing Burp CA")
     ap.add_argument("--no-ca", action="store_true", help="skip Burp CA detection and install")
+    ap.add_argument("--no-prompt", action="store_true", help="never ask which app to capture (for scripts)")
     ap.add_argument("--no-daemon", action="store_true", help="prepare only, do not start the background daemon")
     ap.add_argument("--foreground", action="store_true", help="run the daemon in the foreground")
     ap.add_argument("--status", action="store_true", help="show daemon status")
@@ -106,7 +162,7 @@ def main():
 
     os.makedirs(STATE, exist_ok=True)
     os.makedirs(LOGS, exist_ok=True)
-    say("flutter-burp-autoroute quickstart (android -> burp)")
+    say(paint("flutter-burp-autoroute quickstart (android -> burp)", "1;36"))
 
     adb_path = at.find_adb()
     if not adb_path:
@@ -187,15 +243,22 @@ def main():
             say("[ok]   target app (foreground): %s" % package)
         else:
             rc, pout = sh("pm list packages -3", timeout=12)
-            pkgs = [l.split(":", 1)[1].strip() for l in pout.splitlines() if l.startswith("package:")]
+            pkgs = sorted(l.split(":", 1)[1].strip() for l in pout.splitlines() if l.startswith("package:"))
             running = []
             if pkgs:
                 rc2, ps = sh("ps -A -o NAME", timeout=10)
                 lines = set(ps.split())
                 running = [p for p in pkgs if p in lines]
-            if len(running) == 1:
+            if pkgs and not args.no_prompt and sys.stdin.isatty():
+                package = pick_package(pkgs, running)
+                if package == "auto":
+                    say("[ok]   target app: auto (follows the app you open on the device)")
+                else:
+                    say("[ok]   target app (selected): %s" % package)
+                    package_arg = package
+            elif len(running) == 1:
                 package = running[0]
-                say("[ok]   target app (only running third-party app): %s" % package)
+                say("[ok]   target app: auto (running now: %s; the daemon follows the app in the foreground)" % package)
             else:
                 say("[warn] no foreground third-party app detected.")
                 if running:

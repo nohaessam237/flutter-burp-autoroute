@@ -73,7 +73,7 @@ cd flutter-burp-autoroute
 python capture.py
 ```
 
-Or double-click `capture.cmd`. It finds adb and the device, checks root, picks the foreground app, checks the Burp listeners, installs the Burp CA and starts the daemon in the background. Open the app and use it; requests show up in Burp's HTTP history.
+Or double-click `capture.cmd`. It finds adb and the device, checks root, picks the app in the foreground (or shows a list of installed apps to choose from, where Enter means follow whatever app you open), checks the Burp listeners, installs the Burp CA and starts the daemon in the background. Open the app and use it; requests show up in Burp's HTTP history.
 
 ```powershell
 python capture.py --status                 # daemon state, reverses, listeners
@@ -96,6 +96,7 @@ python capture.py --serial <id>            # pick a device when several are atta
 | `--interval <sec>` | daemon poll interval (default 10) |
 | `--wait-burp <sec>` / `--wait-ca <sec>` | wait for Burp or the CA before giving up |
 | `--no-ca` | skip CA detection and install |
+| `--no-prompt` | never ask which app to capture (for scripts) |
 | `--no-daemon` | prepare only |
 | `--foreground` | run the daemon in this console |
 
