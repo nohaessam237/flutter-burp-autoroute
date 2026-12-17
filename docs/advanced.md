@@ -137,6 +137,7 @@ Other flags: `-Serial`, `-Package`, `-Zone`, `-Ports`, `-BurpPort`, `-LanIp`, `-
 | `helpers/auto_tunnels.py` | follow-the-app daemon and cleanup |
 | `helpers/start_auto_tunnels.py` | start, status, stop, cleanup launcher |
 | `helpers/burp_ca.py` | Burp CA fetch, convert and install |
+| `helpers/ui.py` | terminal output: banner, steps, spinner |
 | `helpers/dns_relay.py` | optional UDP/53 relay for an internal zone |
 | `helpers/tcp_relay.py` | optional plain TCP relay |
 | `helpers/tunnel_keepalive.ps1` | older PowerShell keepalive, used as a fallback |

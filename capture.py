@@ -25,60 +25,32 @@ PIDFILE = os.path.join(STATE, "auto_tunnels.pid")
 IGNORE_RX = getattr(at, "IGNORE_PACKAGE_RX", re.compile(r"^(android|com\.android\.(systemui|settings|launcher\d*))$"))
 
 
-def _color_enabled():
-    if os.environ.get("NO_COLOR") or not sys.stdout.isatty():
-        return False
-    if os.name == "nt":
-        try:
-            import ctypes
-            k32 = ctypes.windll.kernel32
-            h = k32.GetStdHandle(-11)
-            mode = ctypes.c_uint32()
-            if not k32.GetConsoleMode(h, ctypes.byref(mode)):
-                return False
-            # ENABLE_VIRTUAL_TERMINAL_PROCESSING
-            k32.SetConsoleMode(h, mode.value | 0x0004)
-        except Exception:
-            return False
-    return True
+import ui  # noqa: E402
 
-
-COLOR = _color_enabled()
-# tag -> (label, color). Labels are padded so detail lines line up under them.
-TAGS = {
-    "[ok]": ("[OK]  ", "32"),
-    "[warn]": ("[WARN]", "33"),
-    "[fail]": ("[FAIL]", "31"),
-    "[info]": ("[INFO]", "36"),
-    "[cmd]": ("[cmd] ", "34;1"),
-}
+COLOR = ui.COLOR
+paint = ui.paint
 TOTAL_STEPS = 6
-
-
-def paint(text, code):
-    return "\033[%sm%s\033[0m" % (code, text) if COLOR else text
+TAG_KINDS = {"[ok]": "ok", "[warn]": "warn", "[fail]": "fail", "[info]": "info", "[cmd]": "cmd"}
 
 
 def say(msg=""):
+    """Print one line. Lines starting with [ok]/[warn]/[fail]/[info]/[cmd] become
+    status lines, indented lines become dimmed details."""
     msg = str(msg)
-    for tag, (label, code) in TAGS.items():
+    for tag, kind in TAG_KINDS.items():
         if msg.startswith(tag):
-            body = msg[len(tag):].lstrip()
-            color_body = code if tag in ("[ok]", "[warn]", "[fail]", "[cmd]") else None
-            msg = " " + paint(label, code) + " " + (paint(body, color_body) if color_body else body)
-            break
-    else:
-        if msg.startswith("       "):
-            msg = "        " + msg.lstrip()
-        elif msg.startswith("notice:"):
-            msg = " " + paint("[WARN]", "33") + " " + paint(msg[len("notice:"):].strip(), "33")
-    try:
-        print(msg, flush=True)
-    except Exception:
-        try:
-            print(str(msg).encode("ascii", "replace").decode("ascii"), flush=True)
-        except Exception:
-            pass
+            ui.line(kind, msg[len(tag):].strip())
+            return
+    if msg.startswith("notice:"):
+        parts = msg[len("notice:"):].strip().splitlines()
+        ui.line("warn", parts[0].strip())
+        for extra in parts[1:]:
+            ui.line("detail", extra.strip())
+        return
+    if msg.startswith("       "):
+        ui.line("detail", msg.strip())
+        return
+    ui._write(msg)
 
 
 def port_open(host, port, timeout=0.6):
@@ -111,19 +83,16 @@ def parse_candidates(text):
 
 
 def step(n, title):
-    say("")
-    say(paint("[%s] === STEP %d/%d: %s ===" % (time.strftime("%H:%M:%S"), n, TOTAL_STEPS, title), "36"))
+    ui.step(n, TOTAL_STEPS, title)
 
 
 def show_cmd(text):
-    say("[cmd] " + text)
+    ui.line("cmd", text)
 
 
 def banner(mode):
-    line = "=" * 64
-    say(paint(" flutter-burp-autoroute - Android -> Burp", "1;36"))
-    say(paint(" mode=%s  kit=%s" % (mode, HERE), "36"))
-    say(paint(line, "36"))
+    ui.banner("Flutter & Android traffic into Burp Suite",
+              "mode: %s   kit: %s" % (mode, HERE))
 
 
 def invisible_proxying(host, port, timeout=3.0):
@@ -191,12 +160,11 @@ MENU = [
 
 def main_menu(args):
     """Interactive menu shown when capture.py runs with no arguments."""
-    say(paint(" flutter-burp-autoroute - Android -> Burp", "1;36"))
-    say(paint("=" * 64, "36"))
+    ui.banner("Flutter & Android traffic into Burp Suite", "what do you want to do?")
     say("")
     for i, (name, desc) in enumerate(MENU, 1):
-        say("  %s  %-11s %s" % (paint("%d" % i, "36"), paint(name, "1"), desc))
-    say("  %s  %-11s %s" % (paint("0", "36"), paint("exit", "1"), ""))
+        say("   %s  %s %s" % (paint("%d" % i, "1;36"), paint("%-11s" % name, "1"), ui.dim(desc)))
+    say("   %s  %s" % (paint("0", "1;36"), paint("exit", "1")))
     say("")
     names = [m[0] for m in MENU]
     while True:
@@ -283,7 +251,7 @@ def main():
     os.makedirs(LOGS, exist_ok=True)
     banner("auto" if args.package in ("", "auto") else "package")
 
-    step(1, "Environment (adb / python)")
+    step(1, "Environment")
     say("[ok] python: %s (%s)" % (sys.executable, sys.version.split()[0]))
 
     adb_path = at.find_adb()
@@ -303,9 +271,10 @@ def main():
         except Exception as exc:
             return 125, repr(exc)
 
-    step(2, "Device (adb authorized / root / model)")
+    step(2, "Device")
     show_cmd("adb devices")
-    rc, out = adb_raw("devices")
+    with ui.spin("looking for a device"):
+        rc, out = adb_raw("devices")
     devs = []
     for line in out.splitlines():
         parts = line.split()
@@ -332,7 +301,8 @@ def main():
     su_prefix = None
     show_cmd("adb -s %s shell su -M -c 'id'" % serial)
     for pfx in ("su -M -c", "su -c"):
-        rc, out = adb("shell", pfx + " id", timeout=10)
+        with ui.spin("checking root"):
+            rc, out = adb("shell", pfx + " id", timeout=10)
         if rc == 0 and "uid=0" in out:
             su_prefix = pfx
             break
@@ -364,8 +334,9 @@ def main():
         detected = None
         dout = ""
         if not args.force_pick:
-            rc, dout = sh("dumpsys activity activities | grep -m1 ResumedActivity; "
-                          "dumpsys window windows | grep -m1 mCurrentFocus", timeout=12)
+            with ui.spin("finding the app in the foreground"):
+                rc, dout = sh("dumpsys activity activities | grep -m1 ResumedActivity; "
+                              "dumpsys window windows | grep -m1 mCurrentFocus", timeout=12)
         for m in re.finditer(r"u\d+\s+([A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+)/", dout):
             detected = m.group(1)
             break
@@ -406,16 +377,15 @@ def main():
     else:
         say("[ok]   target app (fixed): %s" % package)
 
-    step(4, "Burp listeners (explicit proxy / invisible proxying)")
+    step(4, "Burp listeners")
     cands = parse_candidates(args.burp)
     burp_ports = sorted({p for _, p in cands})
-    notice = ("notice: burp is not listening on %s.\n"
-              "        open Burp Suite and start (1) an explicit proxy listener on 127.0.0.1:8083\n"
-              "        (used by the bridge for CONNECT tunneling) and (2) a listener on 127.0.0.1:8080\n"
-              "        with 'Request handling -> Support invisible proxying' enabled.\n"
-              "        the kit keeps retrying in the background and adds the app's ports automatically."
+    notice = ("notice: Burp is not listening on %s\n"
+              "        add 127.0.0.1:8083 (default) and 127.0.0.1:8080 (Support invisible proxying)\n"
+              "        the daemon keeps retrying until Burp is up"
               % ", ".join("%s:%d" % c for c in cands))
-    up = [(h, p) for h, p in cands if port_open(h, p)]
+    with ui.spin("looking for Burp listeners"):
+        up = [(h, p) for h, p in cands if port_open(h, p)]
     if not up:
         say(notice)
         deadline = time.time() + max(0.0, args.wait_burp)
@@ -433,12 +403,13 @@ def main():
     # is the plain listener that receives redirected traffic.
     explicit = cands[0] if len(cands) > 1 else None
     plain = cands[-1] if cands else None
-    if explicit and explicit not in up:
+    if up and explicit and explicit not in up:
         say("[warn] no explicit proxy listener on %s:%d. apps that use ports above 1024"
             % explicit)
         say("       (for example 8443) will not be captured. add a normal listener on that port.")
     if plain and plain in up:
-        inv = invisible_proxying(*plain)
+        with ui.spin("testing invisible proxying"):
+            inv = invisible_proxying(*plain)
         if inv is False:
             say("[warn] 'Support invisible proxying' is OFF on %s:%d." % plain)
             say("       redirected requests will fail in the app and nothing will show in HTTP history.")
@@ -450,17 +421,18 @@ def main():
             say("[info] could not check invisible proxying on %s:%d - make sure it is enabled" % plain)
             say("       (Proxy settings > listener > Edit > Request handling).")
 
-    step(5, "Burp CA (download / system store install)")
+    step(5, "Burp CA")
     if args.no_ca:
         say("[info] burp CA install skipped (--no-ca)")
     elif not su_prefix:
         say("[warn] burp CA install skipped: root is required to write the system CA store.")
     else:
-        res = burp_ca.ensure_installed(
-            adb=lambda *a, timeout=25: adb(*a, timeout=timeout),
-            su=su, sh=sh, log=lambda m: say("       " + str(m)),
-            kit_root=HERE, burp_ports=burp_ports,
-            user_ca=(args.burp_ca or None), fetch=True)
+        with ui.spin("downloading the Burp CA and installing it on the device"):
+            res = burp_ca.ensure_installed(
+                adb=lambda *a, timeout=25: adb(*a, timeout=timeout),
+                su=su, sh=sh, log=lambda m: say("       " + str(m)),
+                kit_root=HERE, burp_ports=burp_ports,
+                user_ca=(args.burp_ca or None), fetch=True)
         deadline = time.time() + max(0.0, args.wait_ca)
         while not res.get("ok") and time.time() < deadline:
             time.sleep(3.0)
@@ -478,7 +450,7 @@ def main():
         else:
             say("[warn] %s" % res.get("message"))
 
-    step(6, "Background daemon (follow app / tunnels / hosts)")
+    step(6, "Background daemon")
     daemon_args = [sys.executable, os.path.join(HELPERS, "auto_tunnels.py"),
                    "--kit-root", HERE, "--package", package_arg]
     if serial:
@@ -511,23 +483,25 @@ def main():
         with open(os.path.join(LOGS, "auto_tunnels.boot.log"), "ab") as boot:
             p = subprocess.Popen(daemon_args, cwd=HERE, stdin=subprocess.DEVNULL,
                                  stdout=boot, stderr=boot, creationflags=flags, close_fds=True)
-        time.sleep(1.5)
+        with ui.spin("starting the background daemon"):
+            time.sleep(1.5)
         if sat.pid_alive(p.pid):
             say("[ok]   auto_tunnels started in background (pid %d)" % p.pid)
         else:
             say("[warn] auto_tunnels exited immediately - see %s" % os.path.join(LOGS, "auto_tunnels.boot.log"))
 
     say("")
-    say(paint("=" * 64, "36"))
-    say(paint(" READY - open the app on the device and use it; requests appear in Burp > Proxy > HTTP history", "1;32"))
-    say(paint("=" * 64, "36"))
+    ui.rule()
+    ui.route_animation()
+    say("   " + paint("READY", "1;32") + "  open the app on the device; requests appear in "
+        + ui.bold("Burp > Proxy > HTTP history"))
+    ui.rule()
     say("")
-    say("  new hosts and ports are added automatically while the app runs")
-    say("  - status : python capture.py --status")
-    say("  - stop   : python capture.py --stop")
-    say("  - cleanup: python capture.py --cleanup  (add --remove-ca to unmount kit CA bind mounts)")
-    say("  - log    : %s" % os.path.join(LOGS, "auto_tunnels.log"))
-    say("  - state  : %s" % os.path.join(STATE, "auto_tunnels.json"))
+    for name, what in (("status", "python capture.py --status"),
+                       ("stop", "python capture.py --stop"),
+                       ("cleanup", "python capture.py --cleanup"),
+                       ("log", os.path.join(LOGS, "auto_tunnels.log"))):
+        say("   %s %s" % (ui.dim("%-8s" % name), what))
     return 0
 
 
