@@ -1,0 +1,26 @@
+# local config with engagement values
+config.json
+
+# runtime data
+logs/
+state/
+**/__pycache__/
+*.pyc
+*.pyo
+*.pid
+*.log
+
+# certificates and keys
+certs/
+*.pem
+*.der
+*.crt
+*.key
+*.p12
+*.jks
+.env
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini

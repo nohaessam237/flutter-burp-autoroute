@@ -1,0 +1,6 @@
+id=burp_ca_system
+name=Burp CA (system trust)
+version=1.0
+versionCode=1
+author=Nyxarion
+description=Adds a user-supplied CA to the Android system trust store. Place <subject_hash_old>.0 in system/etc/security/cacerts/ before enabling.

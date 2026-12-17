@@ -1,0 +1,310 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 Nyxarion. All rights reserved.
+"""Quickstart for flutter-burp-autoroute: detect device, install CA, start daemon."""
+import argparse
+import os
+import re
+import shlex
+import socket
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+HELPERS = os.path.join(HERE, "helpers")
+if HELPERS not in sys.path:
+    sys.path.insert(0, HELPERS)
+
+import burp_ca          # noqa: E402
+import auto_tunnels as at   # noqa: E402
+import start_auto_tunnels as sat   # noqa: E402
+
+STATE = os.path.join(HERE, "state")
+LOGS = os.path.join(HERE, "logs")
+PIDFILE = os.path.join(STATE, "auto_tunnels.pid")
+IGNORE_RX = getattr(at, "IGNORE_PACKAGE_RX", re.compile(r"^(android|com\.android\.(systemui|settings|launcher\d*))$"))
+
+
+def say(msg=""):
+    try:
+        print(msg, flush=True)
+    except Exception:
+        try:
+            print(str(msg).encode("ascii", "replace").decode("ascii"), flush=True)
+        except Exception:
+            pass
+
+
+def port_open(host, port, timeout=0.6):
+    try:
+        s = socket.create_connection((host, int(port)), timeout=timeout)
+        s.close()
+        return True
+    except Exception:
+        return False
+
+
+def parse_candidates(text):
+    out = []
+    for part in (text or "").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if ":" in part:
+            h, p = part.rsplit(":", 1)
+            try:
+                out.append((h or "127.0.0.1", int(p)))
+            except ValueError:
+                pass
+        else:
+            try:
+                out.append(("127.0.0.1", int(part)))
+            except ValueError:
+                pass
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser(
+        description="flutter-burp-autoroute quickstart (Burp CA, listeners, follow-the-app daemon)")
+    ap.add_argument("--serial", default="", help="adb serial (default: first attached device)")
+    ap.add_argument("--package", default="auto", help="app package, or 'auto' to follow the foreground app")
+    ap.add_argument("--burp", default="127.0.0.1:8083,127.0.0.1:8080",
+                    help="Burp proxy candidates: explicit proxy port first, plain listener second")
+    ap.add_argument("--burp-ca", default="", help="path to Burp CA (PEM/DER); default: download /cert or state\\burp_ca.der")
+    ap.add_argument("--zone", default="", help="optional DNS suffix mapped to the laptop")
+    ap.add_argument("--core-ports", default="", help="ports always kept by the daemon (default 8080)")
+    ap.add_argument("--ttl", default="", help="seconds before an unused discovered port is pruned (default 1800)")
+    ap.add_argument("--interval", default="", help="daemon poll interval in seconds (default 10)")
+    ap.add_argument("--wait-burp", type=float, default=0, help="seconds to wait for Burp listeners")
+    ap.add_argument("--wait-ca", type=float, default=0, help="seconds to wait for a missing Burp CA")
+    ap.add_argument("--no-ca", action="store_true", help="skip Burp CA detection and install")
+    ap.add_argument("--no-daemon", action="store_true", help="prepare only, do not start the background daemon")
+    ap.add_argument("--foreground", action="store_true", help="run the daemon in the foreground")
+    ap.add_argument("--status", action="store_true", help="show daemon status")
+    ap.add_argument("--stop", action="store_true", help="stop the background daemon")
+    ap.add_argument("--cleanup", action="store_true", help="stop the daemon and restore device state (removes nat REDIRECT/DNAT rules for the app uid, including ones added by hand)")
+    ap.add_argument("--remove-ca", action="store_true", help="with --cleanup, also unmount kit CA bind mounts")
+    args = ap.parse_args()
+
+    if args.remove_ca and not args.cleanup:
+        ap.error("--remove-ca requires --cleanup")
+
+    if args.cleanup:
+        cmd = [sys.executable, os.path.join(HELPERS, "start_auto_tunnels.py"), "--cleanup"]
+        if args.remove_ca:
+            cmd.append("--remove-ca")
+        if args.serial:
+            cmd += ["--serial", args.serial]
+        if args.package:
+            cmd += ["--package", args.package]
+        return subprocess.call(cmd)
+    if args.status:
+        return subprocess.call([sys.executable, os.path.join(HELPERS, "start_auto_tunnels.py"), "--status"])
+    if args.stop:
+        return subprocess.call([sys.executable, os.path.join(HELPERS, "start_auto_tunnels.py"), "--stop"])
+
+    os.makedirs(STATE, exist_ok=True)
+    os.makedirs(LOGS, exist_ok=True)
+    say("flutter-burp-autoroute quickstart (android -> burp)")
+
+    adb_path = at.find_adb()
+    if not adb_path:
+        say("[fail] adb not found. install android platform-tools and add it to PATH,")
+        say("       or place adb.exe under %LOCALAPPDATA%\\Android\\Sdk\\platform-tools.")
+        return 1
+    say("[ok]   adb: %s" % adb_path)
+
+    def adb_raw(*a, timeout=20):
+        try:
+            r = subprocess.run([adb_path] + list(a), capture_output=True, timeout=timeout,
+                               creationflags=at.NO_WINDOW)
+            return r.returncode, (r.stdout + r.stderr).decode("utf-8", "replace").strip()
+        except subprocess.TimeoutExpired:
+            return 124, "timeout"
+        except Exception as exc:
+            return 125, repr(exc)
+
+    rc, out = adb_raw("devices")
+    devs = []
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[1] == "device":
+            devs.append(parts[0])
+        elif len(parts) >= 2 and parts[1] in ("unauthorized", "offline"):
+            say("[warn] device %s is %s - unlock it and accept the usb debugging prompt" % (parts[0], parts[1]))
+    if not devs:
+        say("[fail] no adb device in 'device' state. plug in the phone or tablet, enable usb debugging,")
+        say("       and accept the prompt on the device (adb devices).")
+        return 1
+    serial = args.serial if args.serial else devs[0]
+    if serial not in devs:
+        say("[fail] serial %s not attached (attached: %s)" % (serial, ", ".join(devs)))
+        return 1
+    say("[ok]   serial: %s" % serial)
+
+    def adb(*a, timeout=20):
+        return adb_raw("-s", serial, *a, timeout=timeout)
+
+    def sh(cmd, timeout=20):
+        return adb("shell", cmd, timeout=timeout)
+
+    su_prefix = None
+    for pfx in ("su -M -c", "su -c"):
+        rc, out = adb("shell", pfx + " id", timeout=10)
+        if rc == 0 and "uid=0" in out:
+            su_prefix = pfx
+            break
+    if su_prefix:
+        say("[ok]   root: yes (%s)" % su_prefix)
+    else:
+        say("[warn] root: no working su (tried 'su -M -c' and 'su -c')")
+        say("       system CA install, per-uid redirects, and hosts mapping need root.")
+
+    def su(cmd, timeout=25):
+        if not su_prefix:
+            return 1, "no working su"
+        return adb("shell", su_prefix + " " + shlex.quote(cmd), timeout=timeout)
+
+    package_arg = (args.package or "auto").strip()
+    package = package_arg
+    if package == "auto":
+        detected = None
+        rc, dout = sh("dumpsys activity activities | grep -m1 ResumedActivity; "
+                      "dumpsys window windows | grep -m1 mCurrentFocus", timeout=12)
+        for m in re.finditer(r"u\d+\s+([A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+)/", dout):
+            detected = m.group(1)
+            break
+        if not detected or IGNORE_RX.match(detected):
+            detected = None
+            for m in re.finditer(r"([A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+)/", dout):
+                c = m.group(1)
+                if not IGNORE_RX.match(c):
+                    detected = c
+                    break
+        if detected and not IGNORE_RX.match(detected):
+            package = detected
+            say("[ok]   target app (foreground): %s" % package)
+        else:
+            rc, pout = sh("pm list packages -3", timeout=12)
+            pkgs = [l.split(":", 1)[1].strip() for l in pout.splitlines() if l.startswith("package:")]
+            running = []
+            if pkgs:
+                rc2, ps = sh("ps -A -o NAME", timeout=10)
+                lines = set(ps.split())
+                running = [p for p in pkgs if p in lines]
+            if len(running) == 1:
+                package = running[0]
+                say("[ok]   target app (only running third-party app): %s" % package)
+            else:
+                say("[warn] no foreground third-party app detected.")
+                if running:
+                    say("       running third-party apps: %s" % ", ".join(running[:8]))
+                say("       open the target app now; the daemon will auto-detect it (or pass --package <name>).")
+                package = "auto"
+    else:
+        say("[ok]   target app (fixed): %s" % package)
+
+    cands = parse_candidates(args.burp)
+    burp_ports = sorted({p for _, p in cands})
+    notice = ("notice: burp is not listening on %s.\n"
+              "        open Burp Suite and start (1) an explicit proxy listener on 127.0.0.1:8083\n"
+              "        (used by the bridge for CONNECT tunneling) and (2) a listener on 127.0.0.1:8080\n"
+              "        with 'Request handling -> Support invisible proxying' enabled.\n"
+              "        the kit keeps retrying in the background and adds the app's ports automatically."
+              % ", ".join("%s:%d" % c for c in cands))
+    up = [(h, p) for h, p in cands if port_open(h, p)]
+    if not up:
+        say(notice)
+        deadline = time.time() + max(0.0, args.wait_burp)
+        while not up and time.time() < deadline:
+            time.sleep(2.0)
+            up = [(h, p) for h, p in cands if port_open(h, p)]
+        if up:
+            say("[ok]   burp listener detected on %s" % ", ".join("%s:%d" % c for c in up))
+        elif args.wait_burp > 0:
+            say("[warn] burp still not listening after %ds - continuing; the daemon keeps checking." % int(args.wait_burp))
+    else:
+        say("[ok]   burp listener detected on %s" % ", ".join("%s:%d" % c for c in up))
+
+    if args.no_ca:
+        say("[info] burp CA install skipped (--no-ca)")
+    elif not su_prefix:
+        say("[warn] burp CA install skipped: root is required to write the system CA store.")
+    else:
+        res = burp_ca.ensure_installed(
+            adb=lambda *a, timeout=25: adb(*a, timeout=timeout),
+            su=su, sh=sh, log=lambda m: say("       " + str(m)),
+            kit_root=HERE, burp_ports=burp_ports,
+            user_ca=(args.burp_ca or None), fetch=True)
+        deadline = time.time() + max(0.0, args.wait_ca)
+        while not res.get("ok") and time.time() < deadline:
+            time.sleep(3.0)
+            res = burp_ca.ensure_installed(
+                adb=lambda *a, timeout=25: adb(*a, timeout=timeout),
+                su=su, sh=sh, log=lambda m: say("       " + str(m)),
+                kit_root=HERE, burp_ports=burp_ports,
+                user_ca=(args.burp_ca or None), fetch=True)
+        if res.get("ok") and res.get("installed"):
+            say("[ok]   burp CA installed and verified on device (hash %s, source: %s)"
+                % (res.get("hash"), res.get("source")))
+        elif res.get("ok"):
+            say("[warn] burp CA found (hash %s) but install failed: %s"
+                % (res.get("hash"), res.get("install_message") or res.get("message")))
+        else:
+            say("[warn] %s" % res.get("message"))
+
+    daemon_args = [sys.executable, os.path.join(HELPERS, "auto_tunnels.py"),
+                   "--kit-root", HERE, "--package", package_arg]
+    if serial:
+        daemon_args += ["--serial", serial]
+    if args.zone:
+        daemon_args += ["--zone", args.zone]
+    if args.burp:
+        daemon_args += ["--burp", args.burp]
+    if args.burp_ca:
+        daemon_args += ["--burp-ca", args.burp_ca]
+    if args.core_ports:
+        daemon_args += ["--core-ports", args.core_ports]
+    if args.ttl:
+        daemon_args += ["--ttl", args.ttl]
+    if args.interval:
+        daemon_args += ["--interval", args.interval]
+
+    if args.foreground:
+        return subprocess.call(daemon_args, cwd=HERE)
+
+    if args.no_daemon:
+        say("[info] --no-daemon: environment prepared, daemon not started.")
+        return 0
+
+    pid = sat.read_pid()
+    if pid and sat.pid_alive(pid):
+        say("[ok]   auto_tunnels already running (pid %d) - run 'python capture.py --stop' first to restart" % pid)
+    else:
+        flags = (0x00000200 | 0x08000000) if os.name == "nt" else 0
+        with open(os.path.join(LOGS, "auto_tunnels.boot.log"), "ab") as boot:
+            p = subprocess.Popen(daemon_args, cwd=HERE, stdin=subprocess.DEVNULL,
+                                 stdout=boot, stderr=boot, creationflags=flags, close_fds=True)
+        time.sleep(1.5)
+        if sat.pid_alive(p.pid):
+            say("[ok]   auto_tunnels started in background (pid %d)" % p.pid)
+        else:
+            say("[warn] auto_tunnels exited immediately - see %s" % os.path.join(LOGS, "auto_tunnels.boot.log"))
+
+    say("")
+    say("next:")
+    say("  - open the target app and use it normally; new hosts and ports are added automatically")
+    say("  - status : python capture.py --status")
+    say("  - stop   : python capture.py --stop")
+    say("  - cleanup: python capture.py --cleanup  (add --remove-ca to unmount kit CA bind mounts)")
+    say("  - log    : %s" % os.path.join(LOGS, "auto_tunnels.log"))
+    say("  - state  : %s" % os.path.join(STATE, "auto_tunnels.json"))
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)

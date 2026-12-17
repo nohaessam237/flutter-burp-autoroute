@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>flutter-burp-autoroute - Android to Burp</title>
+<style>
+  :root{
+    --bg:#0f1420; --panel:#171e2d; --panel2:#1e2739; --line:#2b374f;
+    --text:#dbe4f3; --muted:#93a1bb; --accent:#4da3ff; --ok:#41d18a;
+    --warn:#f0b429; --bad:#ff6b6b; --mono:Consolas,"Cascadia Mono",monospace;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);
+       font:15px/1.65 "Segoe UI",system-ui,sans-serif}
+  header{padding:34px 28px 22px;background:linear-gradient(135deg,#122036,#0f1420 60%);
+         border-bottom:1px solid var(--line)}
+  header h1{margin:0 0 6px;font-size:26px}
+  header p{margin:0;color:var(--muted)}
+  .wrap{max-width:1080px;margin:0 auto;padding:0 22px 70px}
+  nav{position:sticky;top:0;z-index:5;background:#0f1420ee;border-bottom:1px solid var(--line);
+      padding:10px 22px;backdrop-filter:blur(6px)}
+  nav a{color:var(--muted);text-decoration:none;margin-right:16px;font-size:13px;white-space:nowrap}
+  nav a:hover{color:var(--accent)}
+  h2{margin:38px 0 12px;font-size:21px;border-left:4px solid var(--accent);padding-left:10px}
+  h3{margin:22px 0 8px;font-size:16px;color:#cfe0ff}
+  p{margin:8px 0}
+  code{font-family:var(--mono);background:#0b1120;border:1px solid var(--line);
+       padding:1px 5px;border-radius:4px;font-size:13px}
+  pre{font-family:var(--mono);background:#0b1120;border:1px solid var(--line);
+      padding:14px;border-radius:8px;overflow:auto;font-size:12.5px;line-height:1.55}
+  .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:12px;margin:14px 0}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px}
+  .card b{color:#cfe0ff}
+  table{width:100%;border-collapse:collapse;margin:12px 0;font-size:13.5px}
+  th,td{border:1px solid var(--line);padding:9px 10px;text-align:left;vertical-align:top}
+  th{background:var(--panel2);color:#cfe0ff}
+  tr:nth-child(even) td{background:#141b28}
+  .pass{color:var(--ok);font-weight:600}
+  .warn{color:var(--warn);font-weight:600}
+  .fail{color:var(--bad);font-weight:600}
+  .note{background:#1a2436;border-left:3px solid var(--accent);padding:10px 14px;border-radius:0 8px 8px 0;margin:14px 0}
+  .danger{background:#2a1b1b;border-left:3px solid var(--bad)}
+  .flow{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:14px 0}
+  .flow div{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:8px 12px;font-size:13px}
+  .flow span{color:var(--accent);font-weight:700}
+  ol li,ul li{margin:5px 0}
+  .small{color:var(--muted);font-size:12.5px}
+  .badge{display:inline-block;background:#12305a;color:#9cc9ff;border-radius:20px;
+         padding:2px 10px;font-size:11.5px;margin-left:6px}
+</style>
+</head>
+<body>
+<header>
+  <h1>flutter-burp-autoroute <span class="badge">Android &rarr; Burp</span></h1>
+  <p>Dynamic MITM capture rig for rooted Android / Flutter apps: prepare, follow, capture.</p>
+</header>
+
+<nav>
+  <a href="#quick">Quick start</a>
+  <a href="#how">How it works</a>
+  <a href="#auto">Background daemon</a>
+  <a href="#burp">Burp setup</a>
+  <a href="#pinning">TLS pinning</a>
+  <a href="#root">Root vs non-root</a>
+  <a href="#ca">CA trust</a>
+  <a href="#trouble">Troubleshooting</a>
+  <a href="#files">Files</a>
+</nav>
+
+<div class="wrap">
+
+<h2 id="quick">Quick start</h2>
+<pre>cd flutter-burp-autoroute
+python capture.py                  (or double-click capture.cmd)
+Status:  python capture.py --status
+Stop:    python capture.py --stop
+Cleanup: python capture.py --cleanup   (add --remove-ca to unmount the CA)</pre>
+<p><code>capture.py</code> detects adb, the device, root and the foreground third-party app,
+checks Burp listeners (prints a NOTICE if Burp is closed), finds the Burp CA
+(auto-download from Burp, <code>--burp-ca</code>, or <code>state\burp_ca.der</code>), installs it
+on the device, then starts the background follow-the-app daemon.</p>
+
+<pre>--serial &lt;id&gt;                 pick a device when several are attached
+--package auto                follow the foreground third-party app (default)
+--package com.example.app     watch a fixed app
+--burp-ca &lt;file&gt;              Burp CA PEM/DER (else auto-download / state\burp_ca.der)
+--wait-burp 120               wait up to 120 s for Burp listeners
+--wait-ca 120                 wait up to 120 s for the Burp CA
+--burp 127.0.0.1:8083,127.0.0.1:8080   Burp proxy candidates
+--zone corp.local             optional legacy DNS suffix mode
+--ttl 1800                    prune unused discovered ports after N seconds
+--core-ports 8080             ports never pruned</pre>
+
+<h3>Full diagnostic script (optional)</h3>
+<pre>Double-click:  Capture-Mobile.cmd
+Read-only:     Capture-Mobile.cmd -Mode Check
+Verbose:       Capture-Mobile.cmd -Trace          (pause + print every command)
+After a fix:   Capture-Mobile.cmd -Mode Verify</pre>
+<p>Default <code>-Mode Full</code> is <b>check &rarr; fix &rarr; verify</b> across 14 steps and
+prints a PASS/FAIL table. <code>-Package</code> defaults to <code>auto</code> (foreground app).</p>
+
+<h2 id="how">How it works</h2>
+<div class="flow">
+  <div>App on device</div><span>&rarr;</span>
+  <div>hosts entry<br><span class="small">host = 127.0.0.1</span></div><span>&rarr;</span>
+  <div>adb reverse<br><span class="small">device:port = PC:port</span></div><span>&rarr;</span>
+  <div>bridge listener<br><span class="small">CONNECT through Burp 8083</span></div><span>&rarr;</span>
+  <div>Burp MITM<br><span class="small">Burp CA</span></div><span>&rarr;</span>
+  <div>Laptop VPN / route</div><span>&rarr;</span>
+  <div>Backend</div>
+</div>
+<ol>
+  <li><b>Name &rarr; loopback.</b> Discovered hostnames are written to the device hosts file as
+      <code>127.0.0.1 host</code> (bind-mounted; survives until reboot). No DNS relay or same-subnet
+      requirement; the device never needs the corporate VPN.</li>
+  <li><b>Port &rarr; Burp.</b> For every active high port the daemon adds <code>adb reverse tcp:P</code>
+      and a local bridge listener on <code>127.0.0.1:P</code> that tunnels raw TCP through Burp's
+      explicit proxy (<code>CONNECT host:P</code>). Burp decrypts TLS with its own CA.</li>
+  <li><b>Low ports</b> (80/443/&lt;1024): <code>adb reverse</code> cannot bind privileged ports, so
+      per-UID iptables <code>REDIRECT</code> sends them to the Burp listener on 8080
+      (with <i>Support invisible proxying</i>).</li>
+</ol>
+<div class="note">
+  <b>Why the daemon exists:</b> adb reverse dies on USB re-enumeration, iptables rules die on reboot,
+  the app UID changes on reinstall, and the set of backend ports differs per app/screen. The daemon
+  keeps following the app and repairs the chain instead of needing a manual re-run.
+</div>
+
+<h2 id="auto">Background daemon (<code>helpers\auto_tunnels.py</code>)</h2>
+<table>
+  <tr><th>Feature</th><th>What it does</th></tr>
+  <tr><td><b>Dynamic package</b></td><td><code>--package auto</code> follows the foreground third-party app
+      (system UI/launchers ignored), switches when another app is opened, re-reads UID.</td></tr>
+  <tr><td><b>Logcat discovery</b></td><td>Parses URLs, <code>uri=https://host:port/...</code> and
+      <code>Failed host lookup: '...'</code> from the app's own logcat stream.</td></tr>
+  <tr><td><b>Socket-scan discovery</b></td><td>Reads <code>/proc/net/tcp</code> / <code>tcp6</code> for the
+      app UID, so apps that print nothing still get their destination ports discovered; non-loopback
+      destinations get a per-UID iptables <code>DNAT</code> to <code>127.0.0.1:P</code> and the hostname is
+      read from TLS SNI / HTTP Host header.</td></tr>
+  <tr><td><b>Hosts mapping</b></td><td>Merges discovered hostnames into <code>/system/etc/hosts</code> via
+      bind mount; re-applies after reconnect/reboot.</td></tr>
+  <tr><td><b>Reverses + listeners</b></td><td>Adds/repairs <code>adb reverse</code> and bridge listeners per
+      active port; removes them when a port expires (<code>--ttl</code>, default 1800 s). Core ports
+      stay.</td></tr>
+  <tr><td><b>Burp CA</b></td><td>Verifies/installs the Burp CA; auto-downloads from Burp or uses
+      <code>--burp-ca</code> / <code>state\burp_ca.der</code>; retries while missing.</td></tr>
+  <tr><td><b>Burp notice</b></td><td>Logs a reminder if Burp is not listening on the configured
+      ports and keeps retrying.</td></tr>
+</table>
+<p class="small">Dart reports the local ephemeral port in <code>SocketException</code> (e.g.
+<code>port = 42123</code>); the real destination port is the one in the URI.</p>
+
+<h2 id="burp">Burp Suite setup (manual, once)</h2>
+<ol>
+  <li><b>Proxy &rarr; Proxy settings &rarr; Add</b>:
+    <ul>
+      <li>Explicit proxy listener on <code>127.0.0.1:8083</code> (used by the bridge for
+          <code>CONNECT host:port</code>)</li>
+      <li>Plain listener on <code>127.0.0.1:8080</code> (or All interfaces) with
+          <b>Request handling &rarr; Support invisible proxying = ON</b></li>
+    </ul>
+  </li>
+  <li>No per-port listeners are needed for other app ports - the daemon's bridge forwards
+      them through 8083.</li>
+  <li>Burp must be running; <code>capture.py</code> checks both ports and prints a NOTICE if not.</li>
+</ol>
+
+<h2 id="pinning">TLS certificate pinning</h2>
+<p>Installing the Burp CA makes Android trust Burp. <b>Pinning</b> is an extra check inside the app:
+the app compares the server certificate (or its public-key hash) with a value hardcoded in the app
+and rejects anything else. Burp presents a different certificate, so the app aborts the connection
+even though Android trusts Burp.</p>
+<ul>
+  <li>It is per app / per hostname, and is <b>not</b> fixed by trusting the CA or by network changes.</li>
+  <li>Symptoms: <code>HandshakeException</code> / certificate verify errors while the CA is installed.</li>
+  <li>Bypassing is a separate step: a pin-patched/re-signed build, or a runtime hook
+      (Frida script, reFlutter for debug builds).</li>
+  <li>Apps without pinning work immediately once the CA is installed and the path is up.</li>
+</ul>
+<div class="note danger">
+  On Android 7+ apps do <b>not</b> trust user-installed CAs by default. On a non-rooted phone a user CA is
+  usually not enough for a production app. Plan for root when the goal is "capture everything".
+</div>
+
+<h2 id="root">Root vs non-root</h2>
+<div class="cards">
+  <div class="card">
+    <b>Rooted (recommended, fully automatic)</b>
+    <p class="small">System CA install, hosts bind mount, per-UID iptables redirect/DNAT,
+    adb reverse and bridge listeners all work automatically.</p>
+  </div>
+  <div class="card">
+    <b>Not rooted (limited)</b>
+    <p class="small">Only basic checks and a global HTTP proxy fallback are possible.
+    Many Flutter/Dart apps ignore the system proxy, so this may not capture anything.
+    Real alternatives: PC-as-gateway/VPN, or root the device.</p>
+  </div>
+</div>
+
+<h2 id="ca">Android CA trust matrix</h2>
+<table>
+  <tr><th>Android</th><th>System store path</th><th>Notes</th></tr>
+  <tr><td>&le; 9</td><td><code>/system/etc/security/cacerts/&lt;hash&gt;.0</code></td><td>hash = <code>openssl x509 -subject_hash_old</code></td></tr>
+  <tr><td>10 &ndash; 13</td><td>same</td><td>installed automatically on root; bind-mounted copy if <code>/system</code> is read-only</td></tr>
+  <tr><td>14+</td><td><code>/apex/com.android.conscrypt/cacerts</code></td><td>Conscrypt APEX store is also updated automatically (bind-mounted copy when read-only)</td></tr>
+</table>
+<p class="small">CA export path if auto-download is not possible: save Burp's CA in DER format as
+<code>state\burp_ca.der</code> (or pass <code>--burp-ca</code>).</p>
+
+<h2 id="trouble">Troubleshooting</h2>
+<table>
+  <tr><th>Symptom</th><th>Likely cause</th><th>Fix</th></tr>
+  <tr><td>App says "no internet", hostname fails</td><td>hosts mapping missing / daemon not running</td><td>run <code>capture.py</code>; check <code>logs\auto_tunnels.log</code></td></tr>
+  <tr><td>Connection refused to a backend port</td><td>port not discovered yet (no reverse/listener)</td><td>open the app screen that uses it; the daemon adds it; or check TTL expiry in the log</td></tr>
+  <tr><td>Burp shows nothing but the app works</td><td>traffic bypassed Burp (wrong listener, pinning, proxy ignored)</td><td>check <code>NOTICE: Burp is not listening</code>; check <code>HandshakeException</code> in logcat</td></tr>
+  <tr><td><code>HandshakeException</code> with CA trusted</td><td>TLS pinning</td><td>see TLS pinning section (pin-patch / Frida / reFlutter)</td></tr>
+  <tr><td><code>NOTICE: Burp is not listening</code></td><td>Burp closed or listeners missing</td><td>open Burp, add listeners 8083 and 8080 (invisible proxying)</td></tr>
+  <tr><td><code>Burp CA certificate not found</code></td><td>Burp closed and no saved CA</td><td>open Burp, or export DER to <code>state\burp_ca.der</code>, or <code>--burp-ca</code></td></tr>
+  <tr><td>Device has no <code>nc</code></td><td>smoke test binary missing</td><td>full script falls back to <code>curl</code>, else marks WARN</td></tr>
+  <tr><td>Everything works, stops after reboot/replug</td><td>bind mounts, iptables and reverses are not persistent</td><td>the daemon re-applies them when the device reconnects; or run <code>capture.py</code> again</td></tr>
+  </table>
+
+<h2 id="files">Kit contents</h2>
+<table>
+  <tr><th>File</th><th>Purpose</th></tr>
+  <tr><td><code>capture.py</code> / <code>capture.cmd</code></td><td>one-command quickstart (checks, CA install, daemon start)</td></tr>
+  <tr><td><code>helpers\auto_tunnels.py</code></td><td>background follow-the-app daemon</td></tr>
+  <tr><td><code>helpers\start_auto_tunnels.py</code></td><td>start/status/stop launcher</td></tr>
+  <tr><td><code>helpers\burp_ca.py</code></td><td>Burp CA fetch / convert / install</td></tr>
+  <tr><td><code>helpers\dns_relay.py</code></td><td>optional UDP/53 zone relay (legacy zone mode)</td></tr>
+  <tr><td><code>helpers\tcp_relay.py</code></td><td>optional plain TCP pass-through relay</td></tr>
+  <tr><td><code>helpers\tunnel_keepalive.ps1</code></td><td>legacy PowerShell keepalive (fallback)</td></tr>
+  <tr><td><code>Capture-Mobile.ps1</code> / <code>.cmd</code></td><td>14-step diagnostic / setup script</td></tr>
+  <tr><td><code>daily_setup.ps1</code> / <code>config.example.json</code></td><td>config-driven per-session setup</td></tr>
+  <tr><td><code>device\*.sh</code>, <code>device\burp_ca_module\</code></td><td>manual device scripts and Magisk CA module</td></tr>
+  <tr><td><code>README.md</code>, <code>docs\</code></td><td>documentation</td></tr>
+  <tr><td><code>logs\</code>, <code>state\</code></td><td>runtime data (gitignored)</td></tr>
+</table>
+
+<p class="small" style="margin-top:34px">Copyright (c) 2026 Nyxarion. All rights reserved.</p>
+</div>
+</body>
+</html>

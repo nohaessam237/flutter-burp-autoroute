@@ -1,0 +1,20 @@
+{
+  "serial": "",
+  "package": "com.example.app",
+  "ports": [443, 8443],
+  "low_port_target": 8080,
+  "lan_ip": "auto",
+  "dns": {
+    "enabled": false,
+    "zone": "corp.local",
+    "probe_host": "api.corp.local",
+    "upstreams": ["8.8.8.8", "1.1.1.1"]
+  },
+  "relays": [
+    {
+      "listen": 9000,
+      "target": "10.0.0.50:9000"
+    }
+  ],
+  "disable_ipv6_on_device": false
+}
